@@ -5,10 +5,13 @@ import {loadPlayerModel} from './js/player-model.js';
 const scene=new THREE.Scene();scene.background=new THREE.Color(0x1e1e1e);scene.fog=null;
 // Keep gameplay coordinates unchanged while rendering every world unit at half size.
 const worldRoot=new THREE.Group();worldRoot.scale.setScalar(1);scene.add(worldRoot);
-// Keep terrain inside the camera depth range while the player flies high.
-const isoCamera=new THREE.OrthographicCamera(-18*innerWidth/innerHeight,18*innerWidth/innerHeight,18,-18,.1,2000);
+const CAMERA_DISTANCE_SCALE=8;
+const DEFAULT_CAMERA_DISTANCE=24*CAMERA_DISTANCE_SCALE;
+const DEFAULT_HALF_HEIGHT=18;
+// Keep terrain inside the camera depth range with clean precision while using a PerspectiveCamera matched to the existing framing.
+const isoCamera=new THREE.PerspectiveCamera(2*Math.atan(DEFAULT_HALF_HEIGHT/DEFAULT_CAMERA_DISTANCE)*180/Math.PI,innerWidth/Math.max(innerHeight,1),2,1500);
 const camera=isoCamera;
-let cameraYaw=Math.PI/4,cameraPitch=.82,cameraTargetYaw=cameraYaw,cameraTargetPitch=cameraPitch,cameraDistance=12,dragging=false,dragMoved=false,lastPointerX=0,lastPointerY=0;
+let cameraYaw=Math.PI/4,cameraPitch=.82,cameraTargetYaw=cameraYaw,cameraTargetPitch=cameraPitch,cameraDistance=DEFAULT_CAMERA_DISTANCE,dragging=false,dragMoved=false,lastPointerX=0,lastPointerY=0;
 const renderer=new THREE.WebGLRenderer({antialias:false,alpha:false,powerPreference:'high-performance'});
 renderer.setClearColor(0x1e1e1e,1);
 let resolutionPercent=Math.max(25,Math.min(100,Number(settings.resolution)||100));
@@ -316,12 +319,12 @@ const reusableChunkMeshes=new Map();
 const STREAM_STEP=Math.max(4,Math.floor(settings.streamStep||12));let streamSampleX=0,streamSampleZ=0,streamDirectionX=0,streamDirectionZ=0;
 const ISO_YAW=Math.PI/4;let yaw=ISO_YAW,fly=false,grounded=false,vy=0,selected=null,settingsOpen=false,lastScaleCheck=0;
 
-const CAMERA_DISTANCE_SCALE=8;
-// FOV changes the viewing frustum only; the camera/player distance stays fixed.
+// FOV changes the perspective viewing frustum only; the camera/player distance and framing stay matched.
 function applyFov(){
- const halfHeight=18*Math.tan(settings.cameraFov*Math.PI/360)/Math.tan(55*Math.PI/360);
- const aspect=innerWidth/innerHeight;
- isoCamera.left=-halfHeight*aspect;isoCamera.right=halfHeight*aspect;isoCamera.top=halfHeight;isoCamera.bottom=-halfHeight;
+ const halfHeight=DEFAULT_HALF_HEIGHT*Math.tan(settings.cameraFov*Math.PI/360)/Math.tan(55*Math.PI/360);
+ const targetDist=Math.max(cameraDistance,1);
+ isoCamera.fov=Math.max(1,Math.min(120,2*Math.atan(halfHeight/targetDist)*180/Math.PI));
+ isoCamera.aspect=innerWidth/Math.max(innerHeight,1);
  isoCamera.updateProjectionMatrix();
 }
 const player=new THREE.Vector3(0,35,0),keys={};
@@ -664,7 +667,13 @@ function updateChunks(now=performance.now(),force=false){
  chunkViewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
  chunkFrustum.setFromProjectionMatrix(chunkViewProjection);
  let scanRadius=12;
- if(camera.isOrthographicCamera){
+ if(camera.isPerspectiveCamera){
+  const halfH=Math.tan(camera.fov*Math.PI/360)*cameraDistance/Math.max(camera.zoom,.001);
+  const halfW=halfH*Math.max(camera.aspect,.1);
+  const groundHalfH=halfH/Math.max(Math.abs(Math.sin(cameraPitch)),.18);
+  const orbitReach=Math.abs(cameraDistance*Math.cos(cameraPitch));
+  scanRadius=Math.min(26,Math.max(9,Math.ceil((1.8*(halfW+groundHalfH)+orbitReach)/CH)+4));
+ }else if(camera.isOrthographicCamera){
   const halfW=Math.abs(camera.right-camera.left)/(2*Math.max(camera.zoom,.001));
   const halfH=Math.abs(camera.top-camera.bottom)/(2*Math.max(camera.zoom,.001));
   const groundHalfH=halfH/Math.max(Math.abs(Math.sin(cameraPitch)),.18);
