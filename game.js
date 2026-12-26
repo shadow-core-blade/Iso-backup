@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import {settings} from './js/settings.js';
 import {hash,smooth,noise,height,biome} from './js/terrain.js';
 import {loadPlayerModel} from './js/player-model.js';
-const scene=new THREE.Scene();scene.background=new THREE.Color(0x1e1e1e);scene.fog=null;
+const SKY_BG_COLOR=new THREE.Color(0x78b7ff);
+const SKY_HORIZON_COLOR=new THREE.Color(0xa6d4ff);
+const VOID_BG_COLOR=new THREE.Color(0x1e1e1e);
+const scene=new THREE.Scene();scene.background=SKY_BG_COLOR.clone();scene.fog=null;
 // Keep gameplay coordinates unchanged while rendering every world unit at half size.
 const worldRoot=new THREE.Group();worldRoot.scale.setScalar(1);scene.add(worldRoot);
 const CAMERA_DISTANCE_SCALE=8;
@@ -12,17 +15,17 @@ const DEFAULT_HALF_HEIGHT=18;
 const isoCamera=new THREE.PerspectiveCamera(2*Math.atan(DEFAULT_HALF_HEIGHT/DEFAULT_CAMERA_DISTANCE)*180/Math.PI,innerWidth/Math.max(innerHeight,1),2,1500);
 const camera=isoCamera;
 let cameraYaw=Math.PI/4,cameraPitch=.82,cameraTargetYaw=cameraYaw,cameraTargetPitch=cameraPitch,cameraDistance=DEFAULT_CAMERA_DISTANCE,dragging=false,dragMoved=false,lastPointerX=0,lastPointerY=0;
-const renderer=new THREE.WebGLRenderer({antialias:false,alpha:false,powerPreference:'high-performance'});
-renderer.setClearColor(0x1e1e1e,1);
+const renderer=new THREE.WebGLRenderer({antialias:false,alpha:false,powerPreference:'high-performance',stencil:false});
+renderer.setClearColor(scene.background,1);
 let resolutionPercent=Math.max(25,Math.min(100,Number(settings.resolution)||100));
-let renderScale=Math.max(.1,Math.min(2,(window.devicePixelRatio||1)*(resolutionPercent/100)));
+let renderScale=1;
 function applyResolution(){
  resolutionPercent=Math.max(25,Math.min(100,Number(settings.resolution)||100));
  settings.resolution=resolutionPercent;
- const baseDpr=Math.max(.1,Math.min(2,window.devicePixelRatio||1));
- renderScale=baseDpr*(resolutionPercent/100);
+ const baseDpr=Math.max(.5,Math.min(2,window.devicePixelRatio||1));
+ renderScale=Math.max(.25,Math.min(2,baseDpr*(resolutionPercent/100)));
  renderer.setPixelRatio(renderScale);
- renderer.setSize(window.innerWidth,window.innerHeight,true);
+ renderer.setSize(window.innerWidth,window.innerHeight,false);
 }
 applyResolution();
 renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.shadowMap.enabled=false;isoCamera.zoom=1;isoCamera.updateProjectionMatrix();document.body.appendChild(renderer.domElement);
@@ -59,7 +62,11 @@ const miningUniforms={
  uTransparencyRadius:{value:settings.transparencyRadius??3},
  uOutlineWidth:{value:settings.outlineWidth??0.08},
  uToCam:{value:new THREE.Vector3(0.5,0.7,0.5).normalize()},
- uPlayerCenter:{value:new THREE.Vector3(0,0,0)}
+ uPlayerCenter:{value:new THREE.Vector3(0,0,0)},
+ uFogColor:{value:SKY_BG_COLOR.clone()},
+ uFogHorizonColor:{value:SKY_HORIZON_COLOR.clone()},
+ uFogStart:{value:112},
+ uFogEnd:{value:224}
 };
 let miningMode=false,smoothCaveOcclude=0,caveOccludeTarget=0,cachedOccludeKey='';
 const camHorizVec=new THREE.Vector2(),toCamVec=new THREE.Vector3();
@@ -214,14 +221,30 @@ float computePlayerLightFactor(vec3 worldPos, vec3 n) {
  return (directVis * lambert * 1.38 + bounceVis * 0.80) * atten * rangeFade;
 }
 
-vec3 computeVoxelLight(vec3 baseCol, vec3 worldNormal, vec3 worldPos, float skyLight) {
+uniform vec3 uFogColor;
+uniform vec3 uFogHorizonColor;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+vec3 applyWorldFog(vec3 col, vec3 worldPos) {
+ vec2 fd = worldPos.xz - uPlayerCenter.xz;
+ float dist = length(fd);
+ if (dist <= uFogStart) return col;
+ float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);
+ f = f * f * (3.0 - 2.0 * f);
+ float mid = f * (1.0 - f) * 4.0;
+ vec3 shade = mix(uFogColor, uFogHorizonColor, mid * 0.45);
+ float blend = f * (0.75 + 0.25 * f);
+ return mix(col, shade, blend);
+}
+
+vec3 computeVoxelLightWithLocal(vec3 baseCol, vec3 worldNormal, float skyLight, float localAmt) {
  vec3 n = normalize(worldNormal);
  if (!gl_FrontFacing) n = -n;
  float hemiMix = 0.5 * n.y + 0.5;
  vec3 indirect = mix(uHemiGround, uHemiSky, hemiMix);
  vec3 direct = uSunColor * max(dot(n, uSunDir), 0.0);
  vec3 skyLighting = (indirect + direct) * skyLight;
- float localAmt = computePlayerLightFactor(worldPos, n);
  vec3 localLighting = vec3(1.0, 0.84, 0.56) * (localAmt + 0.09 * smoothstep(0.0, 0.85, localAmt));
  vec3 lit = baseCol * (skyLighting + localLighting);
  vec3 over = max(vec3(0.0), lit - vec3(0.82));
@@ -252,7 +275,8 @@ void main() {
   #include <colorspace_fragment>
   return;
  }
- vec3 lit = computeVoxelLight(vColor, vNormalDir, vWorldPos, vSkyLight);
+ vec3 lit = computeVoxelLightWithLocal(vColor, vNormalDir, vSkyLight, localAmt);
+ lit = applyWorldFog(lit, vWorldPos);
  gl_FragColor = vec4(lit, 1.0);
  #include <colorspace_fragment>
 }
@@ -282,6 +306,9 @@ ${lightAtlasHelpers}
 uniform vec3 uOutlineColor;
 uniform vec3 uPlayerLightPos;
 uniform float uPlayerLightIntensity;
+uniform vec3 uFogColor;
+uniform float uFogStart;
+uniform float uFogEnd;
 varying vec3 vWorldPos;
 varying float vSkyLight;
 void main() {
@@ -307,7 +334,15 @@ void main() {
   #include <colorspace_fragment>
   return;
  }
- gl_FragColor = vec4(uOutlineColor * clamp(lightAmt, 0.0, 1.0), 1.0);
+ vec3 outCol = uOutlineColor * clamp(lightAmt, 0.0, 1.0);
+ vec2 fd = vWorldPos.xz - uPlayerCenter.xz;
+ float fDist = length(fd);
+ if (fDist > uFogStart) {
+  float f = clamp((fDist - uFogStart) / max(uFogEnd - uFogStart, 0.001), 0.0, 1.0);
+  f = f * f * (3.0 - 2.0 * f);
+  outCol = mix(outCol, uFogColor, f);
+ }
+ gl_FragColor = vec4(outCol, 1.0);
  #include <colorspace_fragment>
 }
 `
@@ -657,12 +692,27 @@ const chunkQueue=[],queued=new Set(),wantedChunks=new Set(),frameChunks=new Set(
 const chunkFrustum=new THREE.Frustum(),chunkViewProjection=new THREE.Matrix4();
 const chunkBox=new THREE.Box3(),chunkCorner=new THREE.Vector3();
 const chunkRayOrigin=new THREE.Vector3(),chunkRayDirection=new THREE.Vector3();
-let lastChunkRefresh=0,lastChunkCameraYaw=NaN,lastChunkCameraPitch=NaN;
+let lastChunkRefresh=0,lastChunkCameraYaw=NaN,lastChunkCameraPitch=NaN,lastChunkPlayerCX=NaN,lastChunkPlayerCZ=NaN,lastChunkRenderDist=NaN;
+function updateFogRange(){
+ const renderDist=Math.max(4,Math.min(26,Math.round(Number(settings.renderDistance)||16)));
+ const maxBlocks=renderDist*CH;
+ const fogEnd=Math.max(CH*2.5,maxBlocks-CH*2.0);
+ const fogStart=Math.max(CH*1.0,fogEnd*0.50);
+ miningUniforms.uFogStart.value=fogStart;
+ miningUniforms.uFogEnd.value=fogEnd;
+}
+updateFogRange();
 function updateChunks(now=performance.now(),force=false){
+ const renderDist=Math.max(4,Math.min(26,Math.round(Number(settings.renderDistance)||16)));
+ const pcx=Math.floor(player.x/CH),pcz=Math.floor(player.z/CH);
  const cameraTurned=Math.abs(cameraYaw-lastChunkCameraYaw)>.04||Math.abs(cameraPitch-lastChunkCameraPitch)>.04;
+ const playerMovedChunk=pcx!==lastChunkPlayerCX||pcz!==lastChunkPlayerCZ;
+ const renderChanged=renderDist!==lastChunkRenderDist;
+ if(!force&&!playerMovedChunk&&!cameraTurned&&!renderChanged)return;
  if(!force&&now-lastChunkRefresh<(cameraTurned?55:80))return;
- lastChunkRefresh=now;lastChunkCameraYaw=cameraYaw;lastChunkCameraPitch=cameraPitch;
- camera.updateMatrixWorld(true);
+ lastChunkRefresh=now;lastChunkCameraYaw=cameraYaw;lastChunkCameraPitch=cameraPitch;lastChunkPlayerCX=pcx;lastChunkPlayerCZ=pcz;lastChunkRenderDist=renderDist;
+ if(renderChanged)updateFogRange();
+ camera.updateMatrixWorld();
  camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
  chunkViewProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
  chunkFrustum.setFromProjectionMatrix(chunkViewProjection);
@@ -680,10 +730,17 @@ function updateChunks(now=performance.now(),force=false){
   const orbitReach=Math.abs(cameraDistance*Math.cos(cameraPitch));
   scanRadius=Math.min(26,Math.max(9,Math.ceil((1.8*(halfW+groundHalfH)+orbitReach)/CH)+4));
  }
- const scanCX=Math.floor(player.x/CH),scanCZ=Math.floor(player.z/CH);
+ scanRadius=Math.min(scanRadius,renderDist);
+ const maxChunkRadiusSq=(renderDist*CH+.5*CH)*(renderDist*CH+.5*CH);
+ const scanCX=pcx,scanCZ=pcz;
  frameChunks.clear();
  for(let cx=scanCX-scanRadius;cx<=scanCX+scanRadius;cx++){
+  const cdx=(cx*CH+CH*.5)-player.x;
+  const cdxSq=cdx*cdx;
+  if(cdxSq>maxChunkRadiusSq)continue;
   for(let cz=scanCZ-scanRadius;cz<=scanCZ+scanRadius;cz++){
+   const cdz=(cz*CH+CH*.5)-player.z;
+   if(cdxSq+cdz*cdz>maxChunkRadiusSq)continue;
    chunkBox.min.set((cx*CH-CH*.5),MIN_Y-1,(cz*CH-CH*.5));
    chunkBox.max.set(((cx+1)*CH+CH*.5),(MAX+2),((cz+1)*CH+CH*.5));
    if(chunkFrustum.intersectsBox(chunkBox))frameChunks.add(cx+','+cz);
@@ -692,24 +749,25 @@ function updateChunks(now=performance.now(),force=false){
  // Track recent movement and prefetch ahead of player motion.
  const moveDX=player.x-streamSampleX,moveDZ=player.z-streamSampleZ;
  if(moveDX*moveDX+moveDZ*moveDZ>=.04){const inv=1/Math.hypot(moveDX,moveDZ);streamDirectionX=moveDX*inv;streamDirectionZ=moveDZ*inv;streamSampleX=player.x;streamSampleZ=player.z;}
- // Always keep a tight 9x9 player-centered core resident so rapid D-pad turns never reveal unloaded edges beside the player.
+ // Always keep a tight player-centered core resident so rapid D-pad turns never reveal unloaded edges beside the player.
  playerCoreChunks.clear();
- const pcx=Math.floor(player.x/CH),pcz=Math.floor(player.z/CH);
- const coreRadius=4;
+ const coreRadius=Math.min(4,Math.max(2,renderDist-1));
  for(let dx=-coreRadius;dx<=coreRadius;dx++)for(let dz=-coreRadius;dz<=coreRadius;dz++)playerCoreChunks.add((pcx+dx)+','+(pcz+dz));
  wantedChunks.clear();
  const candidates=new Map();
- const addCandidate=(id,priority)=>{
+ const addCandidate=(id,priority,ignoreCap=false)=>{
   const old=candidates.get(id);
   if(old&&priority>=old.priority)return;
   const sep=id.indexOf(',');
   const cx=Number(id.slice(0,sep)),cz=Number(id.slice(sep+1));
   const dx=(cx*CH+CH*.5)-player.x,dz=(cz*CH+CH*.5)-player.z;
-  candidates.set(id,{id,priority,distance:dx*dx+dz*dz});
+  const distSq=dx*dx+dz*dz;
+  if(!ignoreCap&&distSq>maxChunkRadiusSq)return;
+  candidates.set(id,{id,priority,distance:distSq});
  };
- for(const id of playerCoreChunks)addCandidate(id,0);
+ for(const id of playerCoreChunks)addCandidate(id,0,true);
  for(const id of frameChunks)addCandidate(id,1);
- // Keep a lightweight 1-chunk halo outside visible chunks so fast rotation loads smoothly without stalling the main thread.
+ // Keep a lightweight 1-chunk halo outside visible chunks (within render distance) for smooth rotation.
  for(const id of frameChunks){
   const sep=id.indexOf(',');
   const cx=Number(id.slice(0,sep)),cz=Number(id.slice(sep+1));
@@ -725,7 +783,8 @@ function updateChunks(now=performance.now(),force=false){
   const aheadCX=Math.floor((player.x+streamDirectionX*STREAM_STEP)/CH),aheadCZ=Math.floor((player.z+streamDirectionZ*STREAM_STEP)/CH);
   for(let dx=-1;dx<=1;dx++)for(let dz=-1;dz<=1;dz++)addCandidate((aheadCX+dx)+','+(aheadCZ+dz),1.3);
  }
- const residencyLimit=Math.min(900,Math.max(260,frameChunks.size+(14*scanRadius+48)));
+ const maxCircleChunks=Math.ceil(Math.PI*(renderDist+1.5)*(renderDist+1.5))+24;
+ const residencyLimit=Math.min(900,maxCircleChunks,Math.max(playerCoreChunks.size,frameChunks.size+Math.max(24,Math.ceil(renderDist*6))));
  const bounded=[...candidates.values()].sort((a,b)=>a.priority-b.priority||a.distance-b.distance).slice(0,residencyLimit);
  for(const item of bounded)wantedChunks.add(item.id);
  for(let i=chunkQueue.length-1;i>=0;i--){
@@ -984,20 +1043,20 @@ function applySelectionStyle(){
  highlightMaterial.opacity=settings.highlightOpacity;
 }
 updateSelectionThickness();applySelectionStyle();
+const selNormal=new THREE.Vector3(),selPoint=new THREE.Vector3(),selCenter=new THREE.Vector3(),selUpZ=new THREE.Vector3(0,0,1);
 let selectionTick=0;
 function updateSelection(now){
  if(now-selectionTick<50)return;selectionTick=now;
  refreshTarget();
  if(!selected){selection.visible=false;return}
  // Resolve the selected voxel centre and world-space face normal independently.
- const normal=selected.face.normal.clone().transformDirection(selected.object.matrixWorld).normalize();
- const p=selected.point.clone().addScaledVector(normal,-.001);
- const center=new THREE.Vector3(Math.floor(p.x)+.5,Math.floor(p.y)+.5,Math.floor(p.z)+.5);
- selection.position.copy(center);
- const outlineThickness=Math.max(.002,Math.min(.2,settings.selectionWidth));
-  // Keep the outline outside the highlight shell so transparent highlight pixels cannot tint its colour.
-  faceOutline.position.copy(normal).multiplyScalar(.506);
- faceOutline.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),normal);
+ selNormal.copy(selected.face.normal).transformDirection(selected.object.matrixWorld).normalize();
+ selPoint.copy(selected.point).addScaledVector(selNormal,-.001);
+ selCenter.set(Math.floor(selPoint.x)+.5,Math.floor(selPoint.y)+.5,Math.floor(selPoint.z)+.5);
+ selection.position.copy(selCenter);
+ // Keep the outline outside the highlight shell so transparent highlight pixels cannot tint its colour.
+ faceOutline.position.copy(selNormal).multiplyScalar(.506);
+ faceOutline.quaternion.setFromUnitVectors(selUpZ,selNormal);
  selection.visible=true;
 }
 const cameraTargetPosition=new THREE.Vector3(),cameraOrbitOffset=new THREE.Vector3();
@@ -1136,15 +1195,16 @@ function makeCulledBlockMaterial(isTransparent){
   polygonOffsetUnits:isTransparent?0:1,
   vertexShader:'attribute float aSkyLight;\n'+culledBlockVert,
   fragmentShader:`
+uniform vec3 uPlayerCenter;
 ${terrainLightingHelpers}
 uniform float uTransparencyOpacity;
-uniform vec3 uPlayerCenter;
 void main() {
  vec3 n = normalize(vNormalDir);
  if (!gl_FrontFacing) n = -n;
  float localAmt = computePlayerLightFactor(vWorldPos, n);
  if (vSkyLight + localAmt <= 0.008 && length(vWorldPos - uPlayerCenter) > 3.2) discard;
- vec3 lit = vSkyLight + localAmt <= 0.008 ? vec3(0.0) : computeVoxelLight(vColor, vNormalDir, vWorldPos, vSkyLight);
+ vec3 lit = vSkyLight + localAmt <= 0.008 ? vec3(0.0) : computeVoxelLightWithLocal(vColor, vNormalDir, vSkyLight, localAmt);
+ lit = applyWorldFog(lit, vWorldPos);
  float alpha = ${isTransparent?'clamp(1.0 - uTransparencyOpacity, 0.0, 1.0)':'1.0'};
  gl_FragColor = vec4(lit, alpha);
  #include <colorspace_fragment>
@@ -1549,7 +1609,7 @@ function requestPlayerLightVolume(ox,oy,oz){
   computeLightAtlasSync(ox,oy,oz);
  }
 }
-let smoothPlayerLightAmt=0,smoothLightPosInit=false;
+let smoothPlayerLightAmt=0,smoothLightPosInit=false,smoothSkyBlend=1,lastBgBlend=-1;
 const smoothLightPos=new THREE.Vector3();
 function updateLightingSystem(dt,nowSec){
  const safeDt=Math.min(dt,.05);
@@ -1560,6 +1620,16 @@ function updateLightingSystem(dt,nowSec){
   cachedSkyTarget=worldSkyLightAt(pbx,pby,pbz);
  }
  smoothPlayerSky+=(cachedSkyTarget-smoothPlayerSky)*(1-Math.exp(-5.5*safeDt));
+ // Sky blue outdoors & above ground; dark grey (#1e1e1e) void in mining mode or deep unlit caves.
+ const targetSkyBlend=(!miningMode&&cachedSkyTarget>=.15)?1:0;
+ smoothSkyBlend+=(targetSkyBlend-smoothSkyBlend)*(1-Math.exp(-5.0*safeDt));
+ if(Math.abs(smoothSkyBlend-lastBgBlend)>.002){
+  lastBgBlend=smoothSkyBlend;
+  scene.background.lerpColors(VOID_BG_COLOR,SKY_BG_COLOR,smoothSkyBlend);
+  renderer.setClearColor(scene.background,1);
+  miningUniforms.uFogColor.value.copy(scene.background);
+  miningUniforms.uFogHorizonColor.value.lerpColors(VOID_BG_COLOR,SKY_HORIZON_COLOR,smoothSkyBlend);
+ }
  hemiLight.intensity=1.8*smoothPlayerSky;
  sun.intensity=1.65*smoothPlayerSky;
  let nextShadowOpacity=.34*smoothPlayerSky;
@@ -1704,6 +1774,7 @@ function bindRange(id,key,out,suffix=''){
   settings[key]=raw;
   if(key==='cameraFov'){settings.cameraFov=Math.max(5,Math.min(115,raw));applyFov();updateChunks(performance.now(),true)}
   if(key==='resolution'){applyResolution();if(o)o.value=resolutionPercent+'%';return}
+  if(key==='renderDistance'){settings.renderDistance=Math.max(4,Math.min(26,Math.round(raw)));updateFogRange();updateChunks(performance.now(),true)}
   if(o)o.value=formatSettingValue(key,settings[key],suffix);
   if(key==='render')updateChunks();
  };
@@ -1781,6 +1852,7 @@ bindRange('cameraFov','cameraFov','cameraFovVal','°');
 bindRange('arrowTurn','arrowTurn','arrowTurnVal','×');
 bindRange('speed','speed','speedVal','');
 bindRange('chunkSpeed','chunkSpeed','chunkSpeedVal','');
+bindRange('renderDistance','renderDistance','renderDistanceVal',' chunks');
 bindRange('resolution','resolution','resolutionVal','%');
 bindRange('cursorSensitivity','cursorSensitivity','cursorSensitivityVal','×');
 document.addEventListener('keyup',e=>keys[e.code]=false);

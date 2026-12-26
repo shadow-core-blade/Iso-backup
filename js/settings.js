@@ -4,6 +4,7 @@ export const settings={
  arrowTurn:1,
  speed:6,
  chunkSpeed:20,
+ renderDistance:16,
  maxFps:0,
  resolution:100,
  streamStep:12,
