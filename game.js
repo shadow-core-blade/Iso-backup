@@ -992,8 +992,8 @@ function updateSelection(now){
  selection.visible=true;
 }
 const cameraTargetPosition=new THREE.Vector3(),cameraOrbitOffset=new THREE.Vector3();
-let shadowColumnX=NaN,shadowColumnZ=NaN,shadowGroundY=0,smoothAltZoom=1;
-function updateCamera(dt=.016){
+let shadowColumnX=NaN,shadowColumnZ=NaN,shadowGroundY=0;
+function updateCamera(){
  yaw=cameraTargetYaw;
  // At the exact top-down angle, world-up is parallel to the viewing direction.
  // Use the horizontal limiting up-vector so the camera remains stable at 90 degrees.
@@ -1005,12 +1005,9 @@ function updateCamera(dt=.016){
  if(columnX!==shadowColumnX||columnZ!==shadowColumnZ||groundProbeDirty){
   shadowColumnX=columnX;shadowColumnZ=columnZ;shadowGroundY=cachedGroundTopAt(player.x,player.z,player.y-PLAYER_BOTTOM+.08);
  }
- // Scale orthographic zoom smoothly with player altitude above the ground so going up/down visibly moves the camera away from and toward terrain.
+ // Keep camera zoom locked at 1x and attached to the player so player size stays constant at every altitude.
  const altAbove=Math.max(0,(player.y-PLAYER_BOTTOM)-shadowGroundY);
- const targetAltZoom=1+Math.min(3.5,Math.max(0,altAbove-1.2)*.04);
- smoothAltZoom+=(targetAltZoom-smoothAltZoom)*(1-Math.exp(-8*Math.min(Math.max(dt,0),.05)));
- const nextZoom=1/smoothAltZoom;
- if(Math.abs(isoCamera.zoom-nextZoom)>.002){isoCamera.zoom=nextZoom;isoCamera.updateProjectionMatrix()}
+ if(isoCamera.zoom!==1){isoCamera.zoom=1;isoCamera.updateProjectionMatrix()}
  // Reuse camera vectors to avoid allocating new objects in the per-frame loop.
  cameraTargetPosition.set(player.x,player.y-.35,player.z);
  cameraOrbitOffset.set(Math.sin(cameraYaw)*cp,sp,Math.cos(cameraYaw)*cp).normalize().multiplyScalar(cameraDistance);
@@ -1647,6 +1644,12 @@ function handleJumpTap(now){
  lastJumpTapAt=now;
 }
 document.addEventListener('keydown',e=>{
+ if(!gameStarted&&!settingsOpen&&e.code==='KeyA'&&!e.repeat){
+  const tag=e.target&&e.target.tagName;
+  if(tag==='INPUT'||tag==='TEXTAREA')return;
+  if(gameReady){e.preventDefault();playButton.onclick()}
+  return;
+ }
  if(e.code==='KeyP'&&!e.repeat){e.preventDefault();toggleSettings();return}
  if(e.code==='KeyM'&&!e.repeat){e.preventDefault();toggleMiningMode();return}
  if(e.code==='KeyL'&&!e.repeat){e.preventDefault();togglePlayerLight();return}
@@ -2194,6 +2197,6 @@ let last=performance.now(),lastRenderedFrame=0,fpsStart=last,fpsFrames=0,fps=0,l
  for(let dx=-2;dx<=2;dx++)for(let dz=-2;dz<=2;dz++)if(loaded.has((cx+dx)+','+(cz+dz)))ready++;
  const pct=Math.floor(ready/total*100);
  loadStatus.textContent='Loading world… '+pct+'% ('+ready+'/'+total+' chunks)';
- if(ready===total){gameReady=true;loadStatus.textContent='World ready';playButton.disabled=false;playButton.textContent='PLAY GAME'}
+ if(ready===total){gameReady=true;loadStatus.textContent='World ready';playButton.disabled=false;playButton.textContent='PLAY GAME (A)'}
 }processOutlineRebuildQueue();if(gameStarted)updateSelection(now);fpsFrames++;if(now-fpsStart>=500){fps=Math.round(fpsFrames*1000/(now-fpsStart));fpsFrames=0;fpsStart=now;}if(now-lastStatsUpdate>=100){lastStatsUpdate=now;stats.textContent='XYZ '+player.x.toFixed(1)+' / '+player.y.toFixed(1)+' / '+player.z.toFixed(1)+' · FPS '+fps}renderer.render(scene,camera);requestAnimationFrame(frame)}player.y=groundTopAt(0,0)+PLAYER_BOTTOM;updateCamera();updateChunks();requestAnimationFrame(frame);
 addEventListener('resize',()=>{applyFov();applyResolution()});
